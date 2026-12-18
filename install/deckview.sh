@@ -79,6 +79,12 @@ SMTP_PORT="${SMTP_PORT:-}"
 SMTP_USER="${SMTP_USER:-}"
 SMTP_PASSWORD="${SMTP_PASSWORD:-}"
 SMTP_FROM="${SMTP_FROM:-}"
+# Lokaler Login-Provider Dex (optional, statt eigenem OIDC-Provider)
+DEX_ENABLED="${DEX_ENABLED:-}"       # "" = aus, "1" = Dex im CT, "0" = explizit aus
+DEX_EMAIL="${DEX_EMAIL:-}"
+DEX_PASSWORD="${DEX_PASSWORD:-}"     # Klartext nur an Inner (Hashen); nie in .env/Logs
+DEX_PORT="${DEX_PORT:-}"
+DEX_PASSWORD_GENERATED=0
 
 # ── Modi / Laufzeit ─────────────────────────────────────────────────────────
 MODE="install"
@@ -187,6 +193,14 @@ DeckView:
   --smtp-password <PW>     SMTP-Passwort
   --smtp-from <FROM>       Absender, z. B. "DeckView <deckview@example.com>"
 
+Lokaler Login (Dex, ohne eigenen OIDC-Provider):
+  --local-login            Dex-Container im CT einrichten (Benutzername/Passwort, ohne
+                           Domain/HTTPS; OIDC_* werden automatisch auf Dex gesetzt)
+  --no-local-login         Dex deaktivieren (dann wieder eigener OIDC-Provider nötig)
+  --dex-email <MAIL>       Login-E-Mail für Dex (Default: admin@deckview.local)
+  --dex-password <PW>      Login-Passwort für Dex (Default: generieren; mind. 8 Zeichen)
+  --dex-port <PORT>        Port des Dex-Containers auf der CT-IP (Default: 3001)
+
 Modi:
   --update                 DeckView im bestehenden CT aktualisieren
   --status                 Status von CT, Stack, Health und Konfiguration zeigen
@@ -202,6 +216,7 @@ Umgebungsvariablen (Auswahl):
   DOMAIN, APP_URL, OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET,
   OIDC_PROVIDER_NAME, OIDC_LOGOUT_URL, OIDC_REQUIRE_VERIFIED_EMAIL,
   SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, SMTP_FROM,
+  DEX_ENABLED, DEX_EMAIL, DEX_PASSWORD, DEX_PORT,
   DECKVIEW_VERSION, HOST_PORT/PORT, TZ
 EOF
 }
@@ -229,6 +244,11 @@ parse_args() {
       --unprivileged) UNPRIVILEGED=1 ;;
       --oidc-require-verified-email) OIDC_REQUIRE_VERIFIED_EMAIL="true" ;;
       --oidc-require-verified-email=*) OIDC_REQUIRE_VERIFIED_EMAIL="${a#*=}" ;;
+      --local-login) DEX_ENABLED="1" ;;
+      --no-local-login) DEX_ENABLED="0" ;;
+      --dex-email=*) DEX_EMAIL="${a#*=}" ;;
+      --dex-password=*) DEX_PASSWORD="${a#*=}" ;;
+      --dex-port=*) DEX_PORT="${a#*=}" ;;
       --id=*|--ctid=*|--ct-id=*) CT_ID="${a#*=}" ;;
       --hostname=*) CT_HOSTNAME="${a#*=}" ;;
       --cores=*) CORES="${a#*=}" ;;
@@ -262,7 +282,8 @@ parse_args() {
       --storage|--template-storage|--template|--bridge|--vlan|--ip|--gateway|\
       --password|--port|--tz|--domain|--app-url|--oidc-issuer|--oidc-client-id|\
       --oidc-client-secret|--oidc-provider-name|--oidc-logout-url|--version|\
-      --smtp-host|--smtp-port|--smtp-user|--smtp-password|--smtp-from)
+      --smtp-host|--smtp-port|--smtp-user|--smtp-password|--smtp-from|\
+      --dex-email|--dex-password|--dex-port)
         i=$((i+1))
         if (( i >= ${#ARGS[@]} )); then die "Option '${a}' erwartet einen Wert."; fi
         v="${ARGS[$i]}"
@@ -296,6 +317,9 @@ parse_args() {
           --smtp-user) SMTP_USER="$v" ;;
           --smtp-password) SMTP_PASSWORD="$v" ;;
           --smtp-from) SMTP_FROM="$v" ;;
+          --dex-email) DEX_EMAIL="$v" ;;
+          --dex-password) DEX_PASSWORD="$v" ;;
+          --dex-port) DEX_PORT="$v" ;;
         esac
         ;;
       *) die "Unbekanntes Argument: '${a}' – Hilfe: ${ONE_LINER} --help" ;;
@@ -443,6 +467,19 @@ validate_settings() {
   fi
   if [[ -n "$DECKVIEW_VERSION" ]]; then
     [[ "$DECKVIEW_VERSION" =~ ^[A-Za-z0-9._-]+$ ]] || die "Image-Tag ungültig: '${DECKVIEW_VERSION}'."
+  fi
+  case "${DEX_ENABLED:-}" in
+    ""|0|1) ;;
+    *) die "DEX_ENABLED muss 0 oder 1 sein (erhalten: '${DEX_ENABLED}')." ;;
+  esac
+  if [[ -n "${DEX_PORT:-}" ]]; then
+    is_uint "$DEX_PORT" && (( 10#$DEX_PORT >= 1 && 10#$DEX_PORT <= 65535 )) || die "Dex-Port ungültig: '${DEX_PORT}'."
+  fi
+  if [[ -n "${DEX_EMAIL:-}" ]]; then
+    [[ "$DEX_EMAIL" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || die "Dex-E-Mail ungültig: '${DEX_EMAIL}'."
+  fi
+  if [[ -n "${DEX_PASSWORD:-}" && ${#DEX_PASSWORD} -lt 8 ]]; then
+    die "Dex-Passwort muss mindestens 8 Zeichen lang sein."
   fi
   [[ "$TZ_ARG" =~ ^[A-Za-z0-9_+/-]+$ ]] || die "Zeitzone ungültig: '${TZ_ARG}'."
   return 0
@@ -733,6 +770,10 @@ write_conf_file() { # <outfile> <run_mode> – nur explizit gesetzte Werte
   if [[ -n "$SMTP_USER" ]]; then _conf_put SMTP_USER "$SMTP_USER"; fi
   if [[ -n "$SMTP_PASSWORD" ]]; then _conf_put SMTP_PASSWORD "$SMTP_PASSWORD"; fi
   if [[ -n "$SMTP_FROM" ]]; then _conf_put SMTP_FROM "$SMTP_FROM"; fi
+  if [[ -n "${DEX_ENABLED:-}" ]]; then _conf_put DEX_ENABLED "$DEX_ENABLED"; fi
+  if [[ -n "${DEX_EMAIL:-}" ]]; then _conf_put DEX_EMAIL "$DEX_EMAIL"; fi
+  if [[ -n "${DEX_PASSWORD:-}" ]]; then _conf_put DEX_PASSWORD "$DEX_PASSWORD"; fi
+  if [[ -n "${DEX_PORT:-}" ]]; then _conf_put DEX_PORT "$DEX_PORT"; fi
   if [[ "$VERSION_EXPLICIT" == "1" ]]; then _conf_put DECKVIEW_IMAGE_TAG "$DECKVIEW_VERSION"; fi
   if [[ "$PORT_EXPLICIT" == "1" ]]; then _conf_put HOST_PORT "$HOST_PORT"; fi
   if [[ "$TZ_EXPLICIT" == "1" ]]; then _conf_put TZ "$TZ_ARG"; fi
@@ -748,6 +789,21 @@ prepare_and_run_inner() {
   CURRENT_STAGE="Inner-Setup vorbereiten"
   info "Lade Installer-Bestandteile (Inner-Script) ..."
   fetch_inner "$inner_local"
+
+  # Dex-Passwort: nur generieren, wenn kein Passwort übergeben wurde UND im CT
+  # noch kein Hash existiert (Update mit bestehendem Dex-Login erhält den Hash).
+  DEX_PASSWORD_GENERATED=0
+  if [[ "${DEX_ENABLED:-}" == "1" && -z "${DEX_PASSWORD:-}" ]]; then
+    local existing_hash=""
+    if [[ "$run_mode" == "update" ]]; then
+      existing_hash="$(env_val "$(read_ct_env_for "$CT_ID")" DEX_PASSWORD_HASH)"
+    fi
+    if [[ -z "$existing_hash" ]]; then
+      DEX_PASSWORD="$(openssl rand -hex 10)"
+      DEX_PASSWORD_GENERATED=1
+    fi
+  fi
+
   write_conf_file "$conf_local" "$run_mode"
 
   info "Schiebe Bestandteile in CT ${CT_ID} ..."
@@ -821,6 +877,23 @@ verify_installation() {
     ok "Health-Check vom Host ok (HTTP 200 auf Port ${port})."
   fi
 
+  # Lokaler Dex-Login: Container läuft + Discovery vom Host erreichbar
+  local dex_enabled dex_port dex_code
+  dex_enabled="$(env_val "$content" DEX_ENABLED)"
+  if [[ "$dex_enabled" == "1" ]]; then
+    if ! printf '%s\n' "$running" | grep -qx 'deckview-dex'; then
+      die "Dex-Container läuft nicht (docker ps: '${running:-leer}') – Logs: 'pct exec ${id} -- docker compose -f ${APP_DIR}/docker-compose.yml logs dex'"
+    fi
+    dex_port="$(env_val "$content" DEX_PORT)"
+    [[ -n "$dex_port" ]] || dex_port=3001
+    dex_code="$(curl -sL -o /dev/null -m 8 -w '%{http_code}' "http://${ip}:${dex_port}/dex/.well-known/openid-configuration" || true)"
+    if [[ "$dex_code" == "200" ]]; then
+      ok "Dex-OIDC-Provider erreichbar: http://${ip}:${dex_port}/dex (HTTP 200)."
+    else
+      die "Dex-Discovery vom Host nicht erreichbar (HTTP '${dex_code:-keine Antwort}' auf http://${ip}:${dex_port}/dex/.well-known/openid-configuration)."
+    fi
+  fi
+
   # Root-Seite: 503 bedeutet nur, dass APP_URL/OIDC_* noch fehlen (kein Install-Fehler)
   code="$(pct exec "$id" -- curl -sL -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:${port}/" || true)"
   if [[ "$code" == "503" ]]; then
@@ -837,6 +910,7 @@ verify_installation() {
 print_summary() {
   local ip=$1 action=$2
   local content domain app_url port tag issuer client_id secret provider callback missing=""
+  local dex_enabled="" dex_port="" dex_email=""
   # Tatsächliche CT-Ressourcen aus pct config lesen (bei --update sonst falsch)
   local summ_cores="$CORES" summ_ram="$RAM" summ_disk="$DISK" summ_storage="$STORAGE" c_cfg="" c_rootfs="" dsz=""
   c_cfg="$(ct_cfg "$CT_ID" cores)"
@@ -859,6 +933,9 @@ print_summary() {
   client_id="$(env_val "$content" OIDC_CLIENT_ID)"
   secret="$(env_val "$content" OIDC_CLIENT_SECRET)"
   provider="$(env_val "$content" OIDC_PROVIDER_NAME)"; [[ -n "$provider" ]] || provider="SSO"
+  dex_enabled="$(env_val "$content" DEX_ENABLED)"
+  dex_port="$(env_val "$content" DEX_PORT)"; [[ -n "$dex_port" ]] || dex_port=3001
+  dex_email="$(env_val "$content" DEX_EMAIL)"; [[ -n "$dex_email" ]] || dex_email="admin@deckview.local"
 
   if [[ -z "$app_url" || -z "$issuer" || -z "$client_id" || -z "$secret" ]]; then
     missing="ja"
@@ -888,6 +965,14 @@ print_summary() {
   echo "║  Konfig:      ${APP_DIR}/.env (0600)  |  Log: /var/log/deckview-setup.log"
   echo "║  OIDC:        Issuer=${issuer:-LEER}  Client-ID=${client_id:-LEER}  Secret=$([[ -n "$secret" ]] && echo gesetzt || echo LEER)"
   echo "║  Login-Button: ${provider}"
+  if [[ "$dex_enabled" == "1" ]]; then
+    echo "║  Lokaler Login: Dex (http://${ip}:${dex_port}/dex) – Anmeldung mit E-Mail"
+    if [[ "$DEX_PASSWORD_GENERATED" == "1" ]]; then
+      echo "║  Login-Daten:  E-Mail=${dex_email}  Benutzer=admin  Passwort=${DEX_PASSWORD}  (einmalig!)"
+    else
+      echo "║  Login-Daten:  E-Mail=${dex_email}  Benutzer=admin  Passwort=(gesetzt/unverändert)"
+    fi
+  fi
   if [[ -n "$missing" ]]; then
     echo "╠══════════════════════════════════════════════════════════════════╣"
     echo "║  ⚠ NOCH NICHT KONFIGURIERT:${missing#ja}"
@@ -904,7 +989,13 @@ print_summary() {
     echo "║   1. Beim OIDC-Provider Client prüfen:"
     echo "║        Redirect-URI: ${callback}"
     echo "║        Client-Auth:  client_secret_post | Scopes: openid email profile | PKCE S256"
-    echo "║   2. ${app_url} öffnen → die erste Anmeldung wird Admin."
+    if [[ "$dex_enabled" == "1" ]]; then
+      echo "║   2. ${app_url} öffnen → 'Sign in' → bei Dex mit E-Mail ${dex_email} und"
+      echo "║      Passwort anmelden → die erste Anmeldung wird Admin."
+      echo "║      Passwort ändern: ${ONE_LINER} --update --dex-password '…'"
+    else
+      echo "║   2. ${app_url} öffnen → die erste Anmeldung wird Admin."
+    fi
     echo "║   3. Weitere Nutzer werden im Admin-Bereich eingeladen (ohne SMTP:"
     echo "║      'Copy sign-in link')."
   fi
@@ -970,6 +1061,13 @@ prompt_install() {
       OIDC_REQUIRE_VERIFIED_EMAIL="true"
     else
       OIDC_REQUIRE_VERIFIED_EMAIL=""
+    fi
+  fi
+  if [[ -z "$OIDC_ISSUER" && -z "$DEX_ENABLED" ]]; then
+    if ask_yes_no "Lokalen Login mit Dex einrichten (Benutzername/Passwort, ohne Domain)?" y; then
+      DEX_ENABLED="1"
+      ask "Dex-Login-E-Mail" "admin@deckview.local" DEX_EMAIL
+      ask_secret "Dex-Login-Passwort (leer = generieren)" "$DEX_PASSWORD" DEX_PASSWORD
     fi
   fi
 }
@@ -1111,8 +1209,15 @@ do_status() {
   issuer="$(env_val "$content" OIDC_ISSUER)"
   client_id="$(env_val "$content" OIDC_CLIENT_ID)"
   secret="$(env_val "$content" OIDC_CLIENT_SECRET)"
+  local dex_enabled="" dex_email="" dex_port=""
+  dex_enabled="$(env_val "$content" DEX_ENABLED)"
+  dex_email="$(env_val "$content" DEX_EMAIL)"; [[ -n "$dex_email" ]] || dex_email="admin@deckview.local"
+  dex_port="$(env_val "$content" DEX_PORT)"; [[ -n "$dex_port" ]] || dex_port=3001
   info "IP: ${CT_IP:-unbekannt} | URL: $([[ -n "$domain" ]] && echo "https://${domain}" || echo "${app_url:-http://${CT_IP}:${port}}") | Image-Tag: ${tag}"
   info "OIDC: Issuer=${issuer:-LEER} Client-ID=${client_id:-LEER} Secret=$([[ -n "$secret" ]] && echo gesetzt || echo LEER)"
+  if [[ "$dex_enabled" == "1" ]]; then
+    info "Lokaler Login: Dex auf http://${CT_IP}:${dex_port}/dex (E-Mail=${dex_email}, Benutzer=admin)"
+  fi
   info "Container:"
   pct exec "$CT_ID" -- docker ps --filter label=com.docker.compose.project=deckview --format '  {{.Names}}: {{.Status}}' 2>/dev/null || true
   local code

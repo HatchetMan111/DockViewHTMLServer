@@ -46,6 +46,10 @@ CONF_SMTP_PORT=""
 CONF_SMTP_USER=""
 CONF_SMTP_PASSWORD=""
 CONF_SMTP_FROM=""
+CONF_DEX_ENABLED=""      # "1" = lokaler Dex-Login, "" = aus; "0" = explizit aus
+CONF_DEX_PORT=""
+CONF_DEX_EMAIL=""
+CONF_DEX_PASSWORD=""     # Klartext nur zum Hashen (wird NIE gespeichert)
 
 #--- Ausgabe-Helper (VOR dem ersten Aufruf definieren) ------------------------
 C_INFO='\033[1;36m'; C_OK='\033[1;32m'; C_WARN='\033[1;33m'; C_ERR='\033[1;31m'; C_0='\033[0m'
@@ -246,12 +250,42 @@ normalize_bool() { # true/false/yes/no/1/0/j/n -> true|false (leer bleibt leer)
   esac
 }
 
+#--- Dex (lokaler OIDC-Provider) ----------------------------------------------
+ensure_htpasswd() {
+  if command -v htpasswd >/dev/null 2>&1; then return 0; fi
+  info "Installiere apache2-utils (htpasswd für bcrypt-Hash) ..."
+  if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2-utils; then
+    apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2-utils
+  fi
+}
+
+# bcrypt-Hash ($2a$10$...) für Dex-staticPasswords erzeugen
+hash_password() {
+  local pw=$1 out="" hash=""
+  ensure_htpasswd
+  out="$(htpasswd -nbBC 10 "" "$pw" 2>/dev/null || true)"
+  hash="${out#*:}"
+  hash="${hash//$'\r'/}"
+  hash="${hash//$'\n'/}"
+  # htpasswd liefert $2y$; Go-bcrypt/Dex erwartet $2a$/$2b$ (kompatibel)
+  case "$hash" in
+    \$2y\$*) hash="\$2a\$${hash#\$2y\$}" ;;
+  esac
+  case "$hash" in
+    \$2a\$*|\$2b\$*) ;;
+    *) die "bcrypt-Hash konnte nicht erzeugt werden (htpasswd-Ausgabe unbrauchbar)." ;;
+  esac
+  printf '%s' "$hash"
+}
+
 write_env_and_compose() {
   mkdir -p "$APP_DIR"
   local ct_ip="" img domain host_port tz app_url auth_secret
   local oidc_issuer oidc_client_id oidc_client_secret oidc_provider_name oidc_logout_url oidc_require_verified oidc_scopes
   local smtp_host smtp_port smtp_user smtp_password smtp_from
   local old_domain old_url old_tag old_port old_tz
+  local dex_enabled dex_port dex_email dex_hash dex_client_id dex_client_secret dex_user_id dex_issuer
 
   ct_ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
   [[ -n "$ct_ip" ]] || ct_ip="127.0.0.1"
@@ -295,6 +329,37 @@ write_env_and_compose() {
   smtp_password="$(pick "" "$CONF_SMTP_PASSWORD" "$(dotenv_get SMTP_PASSWORD)")"
   smtp_from="$(pick "" "$CONF_SMTP_FROM" "$(dotenv_get SMTP_FROM)")"
 
+  # ── Dex (lokaler Login-Provider) ──────────────────────────────────────────
+  dex_enabled="$(pick "" "$CONF_DEX_ENABLED" "$(dotenv_get DEX_ENABLED)")"
+  case "$dex_enabled" in
+    1|true|yes|on) dex_enabled="1" ;;
+    *) dex_enabled="" ;;
+  esac
+  dex_port="$(pick 3001 "$CONF_DEX_PORT" "$(dotenv_get DEX_PORT)")"
+  dex_email="$(pick admin@deckview.local "$CONF_DEX_EMAIL" "$(dotenv_get DEX_EMAIL)")"
+  dex_hash="$(dotenv_get DEX_PASSWORD_HASH)"
+  if [[ -n "$CONF_DEX_PASSWORD" ]]; then
+    dex_hash="$(hash_password "$CONF_DEX_PASSWORD")"
+  fi
+  dex_client_id="deckview"
+  dex_client_secret="$(dotenv_get DEX_CLIENT_SECRET)"
+  dex_user_id="$(dotenv_get DEX_USER_ID)"
+  dex_issuer="http://${ct_ip}:${dex_port}/dex"
+  if [[ "$dex_enabled" == "1" ]]; then
+    [[ -n "$dex_client_secret" ]] || dex_client_secret="$(openssl rand -hex 24)"
+    [[ -n "$dex_user_id" ]] || dex_user_id="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || openssl rand -hex 16)"
+    if [[ -z "$dex_hash" ]]; then
+      die "DEX_ENABLED=1, aber kein Login-Passwort-Hash vorhanden – '--update --dex-password <pw>' ausführen."
+    fi
+    # OIDC zeigt auf den lokalen Dex (explizite OIDC-Overrides in diesem Lauf gewinnen)
+    oidc_issuer="${CONF_OIDC_ISSUER:-$dex_issuer}"
+    oidc_client_id="${CONF_OIDC_CLIENT_ID:-$dex_client_id}"
+    oidc_client_secret="${CONF_OIDC_CLIENT_SECRET:-$dex_client_secret}"
+    if [[ -z "$CONF_OIDC_PROVIDER_NAME" && -z "$oidc_provider_name" ]]; then
+      oidc_provider_name="Dex"
+    fi
+  fi
+
   LOGIN_URL="$app_url"
 
   info "Schreibe ${ENV_FILE} (APP_URL=${app_url}, Image-Tag=${img}, Modus=$([[ -n "$domain" ]] && echo caddy || echo basic)) ..."
@@ -310,7 +375,8 @@ write_env_and_compose() {
         DECKVIEW_IMAGE_TAG|DECKVIEW_DOMAIN|HOST_PORT|TZ|APP_URL|AUTH_SECRET|\
         OIDC_ISSUER|OIDC_CLIENT_ID|OIDC_CLIENT_SECRET|OIDC_PROVIDER_NAME|\
         OIDC_LOGOUT_URL|OIDC_REQUIRE_VERIFIED_EMAIL|OIDC_SCOPES|\
-        SMTP_HOST|SMTP_PORT|SMTP_USER|SMTP_PASSWORD|SMTP_FROM) ;;
+        SMTP_HOST|SMTP_PORT|SMTP_USER|SMTP_PASSWORD|SMTP_FROM|\
+        DEX_ENABLED|DEX_PORT|DEX_EMAIL|DEX_PASSWORD_HASH|DEX_CLIENT_ID|DEX_CLIENT_SECRET|DEX_USER_ID) ;;
         *) extra+=("$line") ;;
       esac
     done < "$ENV_FILE"
@@ -339,6 +405,13 @@ write_env_and_compose() {
     printf 'SMTP_USER=%s\n' "$(dotenv_encode "$smtp_user")"
     printf 'SMTP_PASSWORD=%s\n' "$(dotenv_encode "$smtp_password")"
     printf 'SMTP_FROM=%s\n' "$(dotenv_encode "$smtp_from")"
+    printf 'DEX_ENABLED=%s\n' "$(dotenv_encode "$dex_enabled")"
+    printf 'DEX_PORT=%s\n' "$(dotenv_encode "$dex_port")"
+    printf 'DEX_EMAIL=%s\n' "$(dotenv_encode "$dex_email")"
+    printf 'DEX_PASSWORD_HASH=%s\n' "$(dotenv_encode "$dex_hash")"
+    printf 'DEX_CLIENT_ID=%s\n' "$(dotenv_encode "$dex_client_id")"
+    printf 'DEX_CLIENT_SECRET=%s\n' "$(dotenv_encode "$dex_client_secret")"
+    printf 'DEX_USER_ID=%s\n' "$(dotenv_encode "$dex_user_id")"
     if ((${#extra[@]})); then
       echo "# Eigene Zusatzwerte"
       printf '%s\n' "${extra[@]}"
@@ -351,6 +424,55 @@ write_env_and_compose() {
   # Hinweis auf unvollständige OIDC-Konfiguration (App antwortet dann 503)
   if [[ -z "$app_url" || -z "$oidc_issuer" || -z "$oidc_client_id" || -z "$oidc_client_secret" ]]; then
     warn "DeckView ist noch unvollständig konfiguriert (APP_URL/OIDC_* fehlen) – Webseiten antworten bis dahin mit HTTP 503."
+  fi
+
+  # ── Dex-Konfiguration (nur im lokalen Login-Modus) ────────────────────────
+  local dex_block=""
+  if [[ "$dex_enabled" == "1" ]]; then
+    mkdir -p "${APP_DIR}/dex"
+    cat > "${APP_DIR}/dex/config.yaml" <<DEXEOF
+# Verwaltet vom DockViewHTMLServer-Installer – lokaler OIDC-Provider (Dex)
+issuer: ${dex_issuer}
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+oauth2:
+  responseTypes: ["code"]
+  skipApprovalScreen: true
+  passwordConnector: local
+  pkce:
+    enforce: false
+    codeChallengeMethodsSupported: ["S256"]
+enablePasswordDB: true
+staticClients:
+  - idEnv: DEX_CLIENT_ID
+    secretEnv: DEX_CLIENT_SECRET
+    redirectURIs:
+      - "${app_url}/api/auth/callback/oidc"
+    name: DeckView
+staticPasswords:
+  - email: "${dex_email}"
+    hash: "${dex_hash}"
+    emailVerified: true
+    username: "admin"
+    userID: "${dex_user_id}"
+DEXEOF
+    chmod 0644 "${APP_DIR}/dex/config.yaml"
+    dex_block="
+  dex:
+    image: ghcr.io/dexidp/dex:v2.46.1
+    container_name: deckview-dex
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - \"${dex_port}:5556\"
+    volumes:
+      - ./dex/config.yaml:/etc/dex/config.docker.yaml:ro
+"
+  else
+    rm -f "${APP_DIR}/dex/config.yaml"
   fi
 
   # ── Compose-Datei ──────────────────────────────────────────────────────────
@@ -418,7 +540,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
-${caddy_block}
+${caddy_block}${dex_block}
 volumes:
   deckview-data:
     name: deckview-data${volume_block}
@@ -486,6 +608,28 @@ wait_health() {
   return 1
 }
 
+wait_dex() {
+  local port tries=0 code=""
+  port="$(dotenv_get DEX_PORT)"
+  [[ -n "$port" ]] || port=3001
+  info "Warte auf Dex (http://127.0.0.1:${port}/dex/.well-known/openid-configuration) ..."
+  while (( tries < 30 )); do
+    code="$(curl -sL -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:${port}/dex/.well-known/openid-configuration" || true)"
+    if [[ "$code" == "200" ]]; then
+      ok "Dex-Discovery antwortet (HTTP 200)."
+      return 0
+    fi
+    sleep 2
+    tries=$((tries+1))
+  done
+  err "Dex antwortet nicht (Discovery-Check fehlgeschlagen)."
+  err "--- Container-Status (lock-frei) ---"
+  timeout 15 docker ps -a --filter label=com.docker.compose.project=deckview --format 'table {{.Names}}\t{{.Status}}' 2>/dev/null || true
+  err "--- Letzte 40 Zeilen Dex-Logs ---"
+  timeout 20 docker compose -f "$COMPOSE_FILE" --project-directory "$APP_DIR" logs --tail 40 dex 2>&1 || true
+  die "Dex-Container nicht erreichbar – Logs oben lesen. Danach Outer erneut ausführen: --update"
+}
+
 die_diagnostics() {
   err "DeckView antwortet nicht (Health-Check fehlgeschlagen)."
   err "--- Container-Status (lock-frei) ---"
@@ -550,6 +694,9 @@ main() {
   systemctl enable deckview.service >/dev/null 2>&1 || true
   if ! wait_health; then
     die_diagnostics
+  fi
+  if [[ "$(dotenv_get DEX_ENABLED)" == "1" ]]; then
+    wait_dex
   fi
   check_root_page
   stack_status

@@ -419,6 +419,11 @@ case "$url" in
   *localhost*|*127.0.0.1*|*10.0.0.42*|*deck.example.com*)
     if [[ -f "$ST/healthy" ]]; then
       if [[ "${DECKVIEW_FAIL_HTTPS:-0}" == "1" && "$url" == https://* ]]; then printf '000'; exit 7; fi
+      if [[ "$url" == *"/.well-known/openid-configuration"* ]]; then
+        if [[ "${DECKVIEW_FAIL_DEX:-0}" == "1" ]]; then printf '000'; exit 7; fi
+        printf '200'
+        exit 0
+      fi
       if [[ "$url" == *"/api/health"* ]]; then
         if [[ "${DECKVIEW_FAIL_HEALTH:-0}" == "1" ]]; then printf '000'; exit 7; fi
         printf '200'
@@ -490,9 +495,11 @@ case "${1:-}" in
       if [[ "$*" == *'{{.Status}}'* ]]; then
         printf '  deckview: Up 2 minutes\n'
         if [[ -f "$ST/caddy-running" ]]; then printf '  deckview-caddy: Up 2 minutes\n'; fi
+        if [[ -f "$ST/dex-running" ]]; then printf '  deckview-dex: Up 2 minutes\n'; fi
       else
         printf 'deckview\n'
         if [[ -f "$ST/caddy-running" ]]; then printf 'deckview-caddy\n'; fi
+        if [[ -f "$ST/dex-running" ]]; then printf 'deckview-dex\n'; fi
       fi
     fi
     exit 0
@@ -531,6 +538,11 @@ case "${1:-}" in
           else
             rm -f "$ST/caddy-running"
           fi
+          if grep -q 'container_name: deckview-dex' "$cfile" 2>/dev/null; then
+            touch "$ST/dex-running"
+          else
+            rm -f "$ST/dex-running"
+          fi
           envfile="$(dirname "$cfile")/.env"
           if grep -q '^OIDC_CLIENT_SECRET=.\+' "$envfile" 2>/dev/null \
              && grep -q '^OIDC_ISSUER=.\+' "$envfile" 2>/dev/null \
@@ -545,7 +557,7 @@ case "${1:-}" in
         ;;
       down)
         printf 'compose down\n' >> "$ST/docker-compose-calls.txt"
-        rm -f "$ST/healthy" "$ST/caddy-running" "$ST/root-configured"
+        rm -f "$ST/healthy" "$ST/caddy-running" "$ST/dex-running" "$ST/root-configured"
         exit 0
         ;;
       ps) printf 'deckview  Up\n'; exit 0 ;;
@@ -618,6 +630,13 @@ MOCK
 write_mock "$BIN_INNER" timedatectl <<'MOCK'
 #!/usr/bin/env bash
 exit 0
+MOCK
+
+#--- htpasswd-Mock (Inner; bcrypt-Ersatz, Hash enthält das Passwort) ------------
+write_mock "$BIN_INNER" htpasswd <<'MOCK'
+#!/usr/bin/env bash
+pw="${!#}"
+printf ':$2y$10$MOCK%s\n' "$pw"
 MOCK
 
 #--- Harness-Infrastruktur -------------------------------------------------------
@@ -1528,6 +1547,187 @@ a "deckview-data:/data" "$INNER_SRC"
 a "nesting=1,keyctl=1" "$OUTER"
 a "onboot 1" "$OUTER"
 a "api/auth/callback/oidc" "$OUTER"
+a "ghcr.io/dexidp/dex:v2.46.1" "$INNER_SRC"
+a "--local-login" "$OUTER"
+a "DEX_PASSWORD_HASH" "$INNER_SRC"
+
+# =============================================================================
+# C48: Lokaler Login mit Dex (Passwort vorgegeben)
+# =============================================================================
+section "C48: Dex lokaler Login (Passwort gesetzt)"
+CASE="C48-dex"; reset_case
+ARGS=(--local-login --dex-email admin@example.com --dex-password 'LoginPw123!')
+run_outer
+a_exit0
+a "DEX_ENABLED=1" "$ENVF"
+a "DEX_EMAIL=admin@example.com" "$ENVF"
+a "DEX_PORT=3001" "$ENVF"
+a "DEX_PASSWORD_HASH='\$2a\$10\$MOCKLoginPw123!'" "$ENVF"
+a_no '\$2y\$' "$ENVF"
+a "DEX_CLIENT_ID=deckview" "$ENVF"
+a "OIDC_ISSUER=http://10.0.0.42:3001/dex" "$ENVF"
+a "OIDC_CLIENT_ID=deckview" "$ENVF"
+a "OIDC_PROVIDER_NAME=Dex" "$ENVF"
+CS1="$(grep '^DEX_CLIENT_SECRET=' "$ENVF" | cut -d= -f2-)"
+OIDC_CS1="$(grep '^OIDC_CLIENT_SECRET=' "$ENVF" | cut -d= -f2-)"
+if [[ -n "$CS1" && "$CS1" == "$OIDC_CS1" ]]; then ok_a; else fail_a "DEX_CLIENT_SECRET und OIDC_CLIENT_SECRET unterschiedlich/leer"; fi
+a "image: ghcr.io/dexidp/dex:v2.46.1" "$SB/opt/deckview/docker-compose.yml"
+a "container_name: deckview-dex" "$SB/opt/deckview/docker-compose.yml"
+a '"3001:5556"' "$SB/opt/deckview/docker-compose.yml"
+a "./dex/config.yaml:/etc/dex/config.docker.yaml:ro" "$SB/opt/deckview/docker-compose.yml"
+DEXCFG="$SB/opt/deckview/dex/config.yaml"
+a_file "$DEXCFG"
+a "issuer: http://10.0.0.42:3001/dex" "$DEXCFG"
+a "redirectURIs:" "$DEXCFG"
+a "http://10.0.0.42:3000/api/auth/callback/oidc" "$DEXCFG"
+a 'email: "admin@example.com"' "$DEXCFG"
+a "hash: \"\$2a\$10\$MOCKLoginPw123!\"" "$DEXCFG"
+a 'username: "admin"' "$DEXCFG"
+a "enablePasswordDB: true" "$DEXCFG"
+a "idEnv: DEX_CLIENT_ID" "$DEXCFG"
+a "secretEnv: DEX_CLIENT_SECRET" "$DEXCFG"
+a "type: memory" "$DEXCFG"
+a "passwordConnector: local" "$DEXCFG"
+a 'codeChallengeMethodsSupported: ["S256"]' "$DEXCFG"
+a "Dex-Discovery antwortet (HTTP 200)"
+a "Dex-OIDC-Provider erreichbar: http://10.0.0.42:3001/dex (HTTP 200)."
+a "Lokaler Login: Dex (http://10.0.0.42:3001/dex)"
+a "E-Mail=admin@example.com"
+a "Benutzer=admin"
+a_no "NOCH NICHT KONFIGURIERT"
+a_no "LoginPw123!" "$LOG"
+a "Verifikation bestanden"
+a_perms "$ENVF" 600
+
+# =============================================================================
+# C49: Dex ohne Passwortangabe → generiertes Passwort in Summary + Hash in .env
+# =============================================================================
+section "C49: Dex Passwort generiert"
+CASE="C49-dex-gen"; reset_case
+ARGS=(--local-login)
+run_outer
+a_exit0
+a "DEX_ENABLED=1" "$ENVF"
+a "DEX_EMAIL=admin@deckview.local" "$ENVF"
+a "Passwort="
+a "(einmalig!)"
+GENPW="$(grep -oE 'Passwort=[0-9a-f]+' "$LOG" | head -1 | cut -d= -f2)"
+if [[ -n "$GENPW" && ${#GENPW} -ge 12 ]]; then ok_a; else fail_a "Generiertes Dex-Passwort nicht in Summary gefunden"; fi
+a "DEX_PASSWORD_HASH='\$2a\$10\$MOCK${GENPW}'" "$ENVF"
+a_no "Passwort gesetzt" "$LOG"
+
+# =============================================================================
+# C50: Update erhält Dex-Hash/Secret/E-Mail, zeigt kein Passwort
+# =============================================================================
+section "C50: Dex Persistenz über --update"
+CASE="C50-dex-persist"; reset_case
+ARGS=(--local-login --dex-password 'FirstPass123!')
+run_outer
+a_exit0
+HASH1="$(grep '^DEX_PASSWORD_HASH=' "$ENVF")"
+SEC1="$(grep '^DEX_CLIENT_SECRET=' "$ENVF")"
+ARGS=(--update)
+run_outer
+a_exit0
+a "DEX_ENABLED=1" "$ENVF"
+a "DEX_PASSWORD_HASH='\$2a\$10\$MOCKFirstPass123!'" "$ENVF"
+if [[ "$HASH1" == "$(grep '^DEX_PASSWORD_HASH=' "$ENVF")" ]]; then ok_a; else fail_a "Dex-Hash wurde bei --update verändert"; fi
+if [[ "$SEC1" == "$(grep '^DEX_CLIENT_SECRET=' "$ENVF")" ]]; then ok_a; else fail_a "Dex-Client-Secret wurde bei --update rotiert"; fi
+a_no "einmalig!" "$LOG"
+a "container_name: deckview-dex" "$SB/opt/deckview/docker-compose.yml"
+a "Passwort=(gesetzt/unverändert)"
+
+# =============================================================================
+# C51: --dex-password ändert nur den Hash
+# =============================================================================
+section "C51: Dex Passwort ändern"
+CASE="C51-dex-pw"; reset_case
+ARGS=(--local-login --dex-email admin@example.com --dex-password 'OldPass123!')
+run_outer
+a_exit0
+ARGS=(--update --dex-password 'NewPass456!')
+run_outer
+a_exit0
+a "DEX_PASSWORD_HASH='\$2a\$10\$MOCKNewPass456!'" "$ENVF"
+a "DEX_EMAIL=admin@example.com" "$ENVF"
+a "hash: \"\$2a\$10\$MOCKNewPass456!\"" "$DEXCFG"
+a_no "NewPass456!" "$LOG"
+a_no "OldPass123!" "$ENVF"
+
+# =============================================================================
+# C52: --dex-email ändert nur die E-Mail (Hash bleibt)
+# =============================================================================
+section "C52: Dex E-Mail ändern"
+CASE="C52-dex-email"; reset_case
+ARGS=(--local-login --dex-password 'KeepPass123!')
+run_outer
+a_exit0
+ARGS=(--update --dex-email neu@example.com)
+run_outer
+a_exit0
+a "DEX_EMAIL=neu@example.com" "$ENVF"
+a 'email: "neu@example.com"' "$DEXCFG"
+a "DEX_PASSWORD_HASH='\$2a\$10\$MOCKKeepPass123!'" "$ENVF"
+
+# =============================================================================
+# C53: --no-local-login entfernt Dex wieder
+# =============================================================================
+section "C53: Dex deaktivieren"
+CASE="C53-dex-off"; reset_case
+ARGS=(--local-login --dex-password 'SomePass123!')
+run_outer
+a_exit0
+ARGS=(--update --no-local-login)
+run_outer
+a_exit0
+a "DEX_ENABLED=" "$ENVF"
+a_no "container_name: deckview-dex" "$SB/opt/deckview/docker-compose.yml"
+a_no_file "$SB/opt/deckview/dex/config.yaml"
+a_no "Lokaler Login: Dex" "$LOG"
+
+# =============================================================================
+# C54: Dex-Discovery kaputt → Inner-Abbruch mit Dex-Diagnose
+# =============================================================================
+section "C54: Dex-Discovery-Fehler"
+CASE="C54-dex-fail"; reset_case
+ARGS=(--local-login --dex-password 'SomePass123!')
+run_outer DECKVIEW_FAIL_DEX=1
+a_fail
+a "Dex antwortet nicht"
+a "Inner-Setup fehlgeschlagen"
+a_no "Verifikation bestanden"
+
+# =============================================================================
+# C55: Dex-Validierung
+# =============================================================================
+section "C55: Dex-Validierung"
+CASE="C55-dex-email"; reset_case
+ARGS=(--local-login --dex-email 'keine-mail'); run_outer
+a_fail; a "Dex-E-Mail ungültig"
+CASE="C55-dex-port"; reset_case
+ARGS=(--local-login --dex-port 99999); run_outer
+a_fail; a "Dex-Port ungültig"
+CASE="C55-dex-pw"; reset_case
+ARGS=(--local-login --dex-password 'short'); run_outer
+a_fail; a "mindestens 8 Zeichen"
+CASE="C55-dex-env"; reset_case
+run_outer DEX_ENABLED=maybe
+a_fail; a "DEX_ENABLED muss 0 oder 1 sein"
+
+# =============================================================================
+# C56: --status zeigt Dex-Info
+# =============================================================================
+section "C56: Status mit Dex"
+CASE="C56-dex-status"; reset_case
+ARGS=(--local-login --dex-password 'StatusPw123!')
+run_outer
+a_exit0
+ARGS=(--status)
+run_outer
+a_exit0
+a "Lokaler Login: Dex auf http://10.0.0.42:3001/dex (E-Mail=admin@deckview.local, Benutzer=admin)"
+a "  deckview-dex: Up 2 minutes"
+a "Health /api/health antwortet (HTTP 200)"
 
 # =============================================================================
 # Summary
