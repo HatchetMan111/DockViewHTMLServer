@@ -563,18 +563,14 @@ ct_cfg() { # <ctid> <key> – Wert aus pct config (z. B. cores, memory, rootfs)
 }
 
 find_ct_by_hostname() {
-  local id="" cand
+  # Name steht in `pct list` immer in der letzten Spalte (auch bei leerer
+  # Lock-Spalte). KEIN pct-config-Fallback über alle CTs: auf Hosts mit vielen
+  # Containern dauert das pro Aufruf Minuten (jeder pct-Aufruf ~1–3 s).
+  local id=""
   id="$(pct list 2>/dev/null | awk -v h="$CT_HOSTNAME" 'NR>1 && $NF==h {print $1; exit}' || true)"
   if [[ -n "$id" ]]; then
     printf '%s' "$id"
-    return 0
   fi
-  for cand in $(pct list 2>/dev/null | awk 'NR>1 {print $1}'); do
-    if [[ "$(ct_hostname_of "$cand")" == "$CT_HOSTNAME" ]]; then
-      printf '%s' "$cand"
-      return 0
-    fi
-  done
   return 0
 }
 
