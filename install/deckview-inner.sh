@@ -318,7 +318,7 @@ write_env_and_compose() {
 
   local tmp_env="${ENV_FILE}.tmp.$$"
   {
-    echo "# DeckView – Konfiguration (verwaltet vom DeckViewServer-Installer)"
+    echo "# DeckView – Konfiguration (verwaltet vom DockViewHTMLServer-Installer)"
     echo "# Änderungen hier eintragen und danach im Host '--update' ausführen."
     echo "# OIDC-Client beim Provider braucht Redirect-URI: <APP_URL>/api/auth/callback/oidc"
     printf 'DECKVIEW_IMAGE_TAG=%s\n' "$(dotenv_encode "$img")"
@@ -383,7 +383,7 @@ write_env_and_compose() {
   deckview-caddy-config:
     name: deckview-caddy-config"
     cat > "$CADDYFILE" <<CADDYEOF
-# Verwaltet vom DeckViewServer-Installer
+# Verwaltet vom DockViewHTMLServer-Installer
 {\$DECKVIEW_DOMAIN} {
 	reverse_proxy deckview:3000
 }
@@ -394,7 +394,7 @@ CADDYEOF
 
   info "Schreibe ${COMPOSE_FILE} ..."
   cat > "$COMPOSE_FILE" <<COMPEOF
-# Verwaltet vom DeckViewServer-Installer – Einstellungen in ${ENV_FILE}, danach \`--update\`.
+# Verwaltet vom DockViewHTMLServer-Installer – Einstellungen in ${ENV_FILE}, danach \`--update\`.
 name: deckview
 
 services:

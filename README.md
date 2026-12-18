@@ -1,8 +1,8 @@
-# 📊 DeckViewServer
+# 📊 DockViewHTMLServer
 
 One-Click-Installer für [DeckView](https://github.com/DiegoHeer/deckview) (`DiegoHeer/deckview`, AGPL-3.0): selbstgehosteter Viewer und Sharing-Dienst für HTML-, PowerPoint- und PDF-Präsentationen mit Kurzlinks, QR-Code, Handy-Fernbedienung, Team-Freigabe, Versionen, Kommentaren und Analytics – als unprivilegierter LXC-Container auf Proxmox VE.
 
-Repo: `HatchetMan111/DeckViewServer` · Installer v1.0.0 · Image `ghcr.io/diegoheer/deckview:1` (amd64/arm64)
+Repo: `HatchetMan111/DockViewHTMLServer` · Installer v1.0.0 · Image `ghcr.io/diegoheer/deckview:1` (amd64/arm64)
 
 **Wichtig vorab:** DeckView hat keine eigenen Passwörter. Für den Betrieb braucht es zwingend:
 
@@ -17,13 +17,13 @@ Ohne `OIDC_*` startet DeckView trotzdem (Health `/api/health` bleibt 200), alle 
 Auf dem Proxmox-Host als root:
 
 ```bash
-bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DeckViewServer/main/install/deckview.sh)"
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DockViewHTMLServer/main/install/deckview.sh)"
 ```
 
 Mit Domain (Caddy holt das HTTPS-Zertifikat automatisch) und OIDC-Konfiguration direkt bei der Installation:
 
 ```bash
-bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DeckViewServer/main/install/deckview.sh)" -- \
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DockViewHTMLServer/main/install/deckview.sh)" -- \
   --domain deck.example.com \
   --oidc-issuer https://auth.example.com \
   --oidc-client-id deckview \
@@ -35,7 +35,7 @@ Der Installer fragt interaktiv nach ID, CPU, RAM, Disk, Unprivileged, optionaler
 ```bash
 CTID=160 CORES=2 RAM=2048 DISK=8 DOMAIN=deck.example.com \
 OIDC_ISSUER=https://auth.example.com OIDC_CLIENT_ID=deckview OIDC_CLIENT_SECRET='…' \
-bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DeckViewServer/main/install/deckview.sh)" -- --non-interactive
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DockViewHTMLServer/main/install/deckview.sh)" -- --non-interactive
 ```
 
 ## Was das Script tut
@@ -124,9 +124,9 @@ Docker-Daemon + Image (~132 MB komprimiert) brauchen ca. 1–1,5 GB Disk; Decks 
 Update, Status, Deinstall:
 
 ```bash
-bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DeckViewServer/main/install/deckview.sh)" --update
-bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DeckViewServer/main/install/deckview.sh)" --status
-bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DeckViewServer/main/install/deckview.sh)" --uninstall --yes
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DockViewHTMLServer/main/install/deckview.sh)" --update
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DockViewHTMLServer/main/install/deckview.sh)" --status
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DockViewHTMLServer/main/install/deckview.sh)" --uninstall --yes
 ```
 
 `--update` zieht das Image neu, übernimmt geänderte `.env`-Werte und lässt Daten (Volume `deckview-data`) und Secrets unangetastet. Update mit geänderten Werten (nur übergebene Werte ändern sich): `… --update --oidc-client-secret 'neu'` oder `… --update --version 1.1.0`.

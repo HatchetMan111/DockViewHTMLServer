@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 #  DeckView – One-Click-Installer (Proxmox VE)
-#  https://github.com/HatchetMan111/DeckViewServer
+#  https://github.com/HatchetMan111/DockViewHTMLServer
 #
 #  Erstellt einen unprivilegierten LXC-Container (Debian 13, Fallback 12) und
 #  installiert darin DeckView (https://github.com/DiegoHeer/deckview, AGPL-3.0):
@@ -20,7 +20,7 @@
 #  die Konfiguration kann später in /opt/deckview/.env nachgetragen werden.
 #
 #  Installation (auf dem Proxmox-Host als root):
-#    bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DeckViewServer/main/install/deckview.sh)"
+#    bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DockViewHTMLServer/main/install/deckview.sh)"
 #
 #  Mit Optionen (direkt hinter dem schließenden Anführungszeichen):
 #    ... " --domain deck.example.com --oidc-issuer https://auth.example.com \
@@ -94,8 +94,8 @@ CT_IP=""
 SHOW_PASSWORD=0
 ARGS=()
 
-ONE_LINER='bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DeckViewServer/main/install/deckview.sh)"'
-RAW_BASE="https://raw.githubusercontent.com/HatchetMan111/DeckViewServer/main"
+ONE_LINER='bash -c "$(wget -qLO - https://raw.githubusercontent.com/HatchetMan111/DockViewHTMLServer/main/install/deckview.sh)"'
+RAW_BASE="https://raw.githubusercontent.com/HatchetMan111/DockViewHTMLServer/main"
 INNER_URL="${RAW_BASE}/install/deckview-inner.sh"
 
 # ── Farben & Logging ────────────────────────────────────────────────────────
@@ -677,7 +677,7 @@ create_ct() {
        --onboot 1 \
        --start 1 \
        "${extra[@]}" \
-       --description "${APP_DISPLAY} (DeckViewServer-Installer)" 2>&1)"; then
+       --description "${APP_DISPLAY} (DockViewHTMLServer-Installer)" 2>&1)"; then
     [[ -n "$create_out" ]] && printf '%s\n' "$create_out" >&2
     # SICHERHEIT: Nur einen WIRKLICH von uns halb angelegten CT aufräumen.
     # Bei "already exists" (Race durch parallelen CT) oder fremder Konfiguration
@@ -686,7 +686,7 @@ create_ct() {
       local hn_chk desc_chk
       hn_chk="$(ct_hostname_of "$CT_ID")"
       desc_chk="$(pct config "$CT_ID" 2>/dev/null | awk -F': ' '$1=="description" {print $2; exit}' || true)"
-      if [[ "$hn_chk" == "$CT_HOSTNAME" && "$desc_chk" == *"DeckViewServer-Installer"* ]]; then
+      if [[ "$hn_chk" == "$CT_HOSTNAME" && "$desc_chk" == *"DockViewHTMLServer-Installer"* ]]; then
         warn "pct create fehlgeschlagen, halbfertigen CT ${CT_ID} aufräumen ..."
         pct destroy "$CT_ID" --purge 2>/dev/null || pct destroy "$CT_ID" 2>/dev/null || true
       else

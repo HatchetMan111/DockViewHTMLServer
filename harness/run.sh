@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #=============================================================================
-# 🧪 Harness für DeckViewServer
+# 🧪 Harness für DockViewHTMLServer
 #-----------------------------------------------------------------------------
 # Outer läuft gegen Mocks (pct/pveam/pvesm/pvesh/qm/ip/curl), das Inner-Script
 # läuft ECHT mit Pfad-Umschreibung (SB-Pfade). Läuft unter `unshare -rm`, damit
@@ -110,7 +110,7 @@ case "$cmd" in
     row="$(awk -v id="$id" '$1==id {print $NF}' "$ST/pct-list.txt" 2>/dev/null || true)"
     printf 'hostname: %s\n' "${row:-unknown}"
     if [[ "${row:-}" == "deckview" ]]; then
-      printf 'description: DeckView (DeckViewServer-Installer)\n'
+      printf 'description: DeckView (DockViewHTMLServer-Installer)\n'
     fi
     if [[ -f "$ST/ct-cfg-$id" ]]; then cat "$ST/ct-cfg-$id"; fi
     ;;
