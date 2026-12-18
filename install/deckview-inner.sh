@@ -253,21 +253,21 @@ normalize_bool() { # true/false/yes/no/1/0/j/n -> true|false (leer bleibt leer)
 #--- Dex (lokaler OIDC-Provider) ----------------------------------------------
 ensure_htpasswd() {
   if command -v htpasswd >/dev/null 2>&1; then return 0; fi
-  info "Installiere apache2-utils (htpasswd für bcrypt-Hash) ..."
-  if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2-utils; then
-    apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2-utils
+  # WICHTIG: alle Ausgaben auf stderr – hash_password wird in $(...) aufgerufen!
+  info "Installiere apache2-utils (htpasswd für bcrypt-Hash) ..." >&2
+  if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2-utils >&2; then
+    apt-get update -qq >&2
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2-utils >&2
   fi
 }
 
 # bcrypt-Hash ($2a$10$...) für Dex-staticPasswords erzeugen
 hash_password() {
   local pw=$1 out="" hash=""
-  ensure_htpasswd
+  ensure_htpasswd >&2
   out="$(htpasswd -nbBC 10 "" "$pw" 2>/dev/null || true)"
-  hash="${out#*:}"
-  hash="${hash//$'\r'/}"
-  hash="${hash//$'\n'/}"
+  # Nur den bcrypt-Hash extrahieren (robust gegen evtl. Noise davor/danach)
+  hash="$(printf '%s\n' "$out" | grep -oE '[$]2[aby][$][0-9]{2}[$][./A-Za-z0-9]+' | tail -n1 || true)"
   # htpasswd liefert $2y$; Go-bcrypt/Dex erwartet $2a$/$2b$ (kompatibel)
   case "$hash" in
     \$2y\$*) hash="\$2a\$${hash#\$2y\$}" ;;

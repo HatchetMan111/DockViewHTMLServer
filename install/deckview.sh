@@ -798,7 +798,10 @@ prepare_and_run_inner() {
     if [[ "$run_mode" == "update" ]]; then
       existing_hash="$(env_val "$(read_ct_env_for "$CT_ID")" DEX_PASSWORD_HASH)"
     fi
-    if [[ -z "$existing_hash" ]]; then
+    # Nur einen echten bcrypt-Hash akzeptieren (53 Zeichen nach $2a$10$);
+    # kaputte/verschmutzte Werte führen zu einem neu generierten Passwort.
+    local hash_re='^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$'
+    if [[ -z "$existing_hash" || ! "$existing_hash" =~ $hash_re ]]; then
       DEX_PASSWORD="$(openssl rand -hex 10)"
       DEX_PASSWORD_GENERATED=1
     fi

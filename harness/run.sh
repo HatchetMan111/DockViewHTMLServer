@@ -636,7 +636,15 @@ MOCK
 write_mock "$BIN_INNER" htpasswd <<'MOCK'
 #!/usr/bin/env bash
 pw="${!#}"
-printf ':$2y$10$MOCK%s\n' "$pw"
+if [[ "${DECKVIEW_HTPASSWD_NOISY:-0}" == "1" ]]; then
+  echo "Preparing to unpack .../apache2-utils.deb ..."
+  echo "(Reading database ... 100%)"
+fi
+prefix="MOCK${pw}"
+pad="abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+need=$((53 - ${#prefix}))
+[[ $need -lt 0 ]] && need=0
+printf ':$2y$10$%s%s\n' "$prefix" "${pad:0:$need}"
 MOCK
 
 #--- Harness-Infrastruktur -------------------------------------------------------
@@ -1556,13 +1564,13 @@ a "DEX_PASSWORD_HASH" "$INNER_SRC"
 # =============================================================================
 section "C48: Dex lokaler Login (Passwort gesetzt)"
 CASE="C48-dex"; reset_case
-ARGS=(--local-login --dex-email admin@example.com --dex-password 'LoginPw123!')
+ARGS=(--local-login --dex-email admin@example.com --dex-password 'LoginPw123x')
 run_outer
 a_exit0
 a "DEX_ENABLED=1" "$ENVF"
 a "DEX_EMAIL=admin@example.com" "$ENVF"
 a "DEX_PORT=3001" "$ENVF"
-a "DEX_PASSWORD_HASH='\$2a\$10\$MOCKLoginPw123!'" "$ENVF"
+a "DEX_PASSWORD_HASH='\$2a\$10\$MOCKLoginPw123x" "$ENVF"
 a_no '\$2y\$' "$ENVF"
 a "DEX_CLIENT_ID=deckview" "$ENVF"
 a "OIDC_ISSUER=http://10.0.0.42:3001/dex" "$ENVF"
@@ -1581,7 +1589,7 @@ a "issuer: http://10.0.0.42:3001/dex" "$DEXCFG"
 a "redirectURIs:" "$DEXCFG"
 a "http://10.0.0.42:3000/api/auth/callback/oidc" "$DEXCFG"
 a 'email: "admin@example.com"' "$DEXCFG"
-a "hash: \"\$2a\$10\$MOCKLoginPw123!\"" "$DEXCFG"
+a "hash: \"\$2a\$10\$MOCKLoginPw123x" "$DEXCFG"
 a 'username: "admin"' "$DEXCFG"
 a "enablePasswordDB: true" "$DEXCFG"
 a "idEnv: DEX_CLIENT_ID" "$DEXCFG"
@@ -1595,7 +1603,7 @@ a "Lokaler Login: Dex (http://10.0.0.42:3001/dex)"
 a "E-Mail=admin@example.com"
 a "Benutzer=admin"
 a_no "NOCH NICHT KONFIGURIERT"
-a_no "LoginPw123!" "$LOG"
+a_no "LoginPw123x" "$LOG"
 a "Verifikation bestanden"
 a_perms "$ENVF" 600
 
@@ -1613,7 +1621,7 @@ a "Passwort="
 a "(einmalig!)"
 GENPW="$(grep -oE 'Passwort=[0-9a-f]+' "$LOG" | head -1 | cut -d= -f2)"
 if [[ -n "$GENPW" && ${#GENPW} -ge 12 ]]; then ok_a; else fail_a "Generiertes Dex-Passwort nicht in Summary gefunden"; fi
-a "DEX_PASSWORD_HASH='\$2a\$10\$MOCK${GENPW}'" "$ENVF"
+a "DEX_PASSWORD_HASH='\$2a\$10\$MOCK${GENPW}" "$ENVF"
 a_no "Passwort gesetzt" "$LOG"
 
 # =============================================================================
@@ -1621,7 +1629,7 @@ a_no "Passwort gesetzt" "$LOG"
 # =============================================================================
 section "C50: Dex Persistenz über --update"
 CASE="C50-dex-persist"; reset_case
-ARGS=(--local-login --dex-password 'FirstPass123!')
+ARGS=(--local-login --dex-password 'FirstPass123x')
 run_outer
 a_exit0
 HASH1="$(grep '^DEX_PASSWORD_HASH=' "$ENVF")"
@@ -1630,7 +1638,7 @@ ARGS=(--update)
 run_outer
 a_exit0
 a "DEX_ENABLED=1" "$ENVF"
-a "DEX_PASSWORD_HASH='\$2a\$10\$MOCKFirstPass123!'" "$ENVF"
+a "DEX_PASSWORD_HASH='\$2a\$10\$MOCKFirstPass123x" "$ENVF"
 if [[ "$HASH1" == "$(grep '^DEX_PASSWORD_HASH=' "$ENVF")" ]]; then ok_a; else fail_a "Dex-Hash wurde bei --update verändert"; fi
 if [[ "$SEC1" == "$(grep '^DEX_CLIENT_SECRET=' "$ENVF")" ]]; then ok_a; else fail_a "Dex-Client-Secret wurde bei --update rotiert"; fi
 a_no "einmalig!" "$LOG"
@@ -1642,24 +1650,24 @@ a "Passwort=(gesetzt/unverändert)"
 # =============================================================================
 section "C51: Dex Passwort ändern"
 CASE="C51-dex-pw"; reset_case
-ARGS=(--local-login --dex-email admin@example.com --dex-password 'OldPass123!')
+ARGS=(--local-login --dex-email admin@example.com --dex-password 'OldPass123x')
 run_outer
 a_exit0
-ARGS=(--update --dex-password 'NewPass456!')
+ARGS=(--update --dex-password 'NewPass456x')
 run_outer
 a_exit0
-a "DEX_PASSWORD_HASH='\$2a\$10\$MOCKNewPass456!'" "$ENVF"
+a "DEX_PASSWORD_HASH='\$2a\$10\$MOCKNewPass456x" "$ENVF"
 a "DEX_EMAIL=admin@example.com" "$ENVF"
-a "hash: \"\$2a\$10\$MOCKNewPass456!\"" "$DEXCFG"
-a_no "NewPass456!" "$LOG"
-a_no "OldPass123!" "$ENVF"
+a "hash: \"\$2a\$10\$MOCKNewPass456x" "$DEXCFG"
+a_no "NewPass456x" "$LOG"
+a_no "OldPass123x" "$ENVF"
 
 # =============================================================================
 # C52: --dex-email ändert nur die E-Mail (Hash bleibt)
 # =============================================================================
 section "C52: Dex E-Mail ändern"
 CASE="C52-dex-email"; reset_case
-ARGS=(--local-login --dex-password 'KeepPass123!')
+ARGS=(--local-login --dex-password 'KeepPass123x')
 run_outer
 a_exit0
 ARGS=(--update --dex-email neu@example.com)
@@ -1667,14 +1675,14 @@ run_outer
 a_exit0
 a "DEX_EMAIL=neu@example.com" "$ENVF"
 a 'email: "neu@example.com"' "$DEXCFG"
-a "DEX_PASSWORD_HASH='\$2a\$10\$MOCKKeepPass123!'" "$ENVF"
+a "DEX_PASSWORD_HASH='\$2a\$10\$MOCKKeepPass123x" "$ENVF"
 
 # =============================================================================
 # C53: --no-local-login entfernt Dex wieder
 # =============================================================================
 section "C53: Dex deaktivieren"
 CASE="C53-dex-off"; reset_case
-ARGS=(--local-login --dex-password 'SomePass123!')
+ARGS=(--local-login --dex-password 'SomePass123x')
 run_outer
 a_exit0
 ARGS=(--update --no-local-login)
@@ -1690,7 +1698,7 @@ a_no "Lokaler Login: Dex" "$LOG"
 # =============================================================================
 section "C54: Dex-Discovery-Fehler"
 CASE="C54-dex-fail"; reset_case
-ARGS=(--local-login --dex-password 'SomePass123!')
+ARGS=(--local-login --dex-password 'SomePass123x')
 run_outer DECKVIEW_FAIL_DEX=1
 a_fail
 a "Dex antwortet nicht"
@@ -1719,7 +1727,7 @@ a_fail; a "DEX_ENABLED muss 0 oder 1 sein"
 # =============================================================================
 section "C56: Status mit Dex"
 CASE="C56-dex-status"; reset_case
-ARGS=(--local-login --dex-password 'StatusPw123!')
+ARGS=(--local-login --dex-password 'StatusPw123x')
 run_outer
 a_exit0
 ARGS=(--status)
@@ -1728,6 +1736,22 @@ a_exit0
 a "Lokaler Login: Dex auf http://10.0.0.42:3001/dex (E-Mail=admin@deckview.local, Benutzer=admin)"
 a "  deckview-dex: Up 2 minutes"
 a "Health /api/health antwortet (HTTP 200)"
+
+# =============================================================================
+# C57: htpasswd-Noise (z. B. apt-Ausgabe) darf den Hash nicht verschmutzen
+# =============================================================================
+section "C57: Hash-Extraktion robust gegen Noise"
+CASE="C57-dex-noise"; reset_case
+ARGS=(--local-login --dex-password 'NoisePw123x')
+run_outer DECKVIEW_HTPASSWD_NOISY=1
+a_exit0
+a "DEX_PASSWORD_HASH='\$2a\$10\$MOCKNoisePw123x" "$ENVF"
+a_no "Preparing to unpack" "$ENVF"
+a_no "Reading database" "$ENVF"
+a 'hash: "$2a$10$MOCKNoisePw123x' "$SB/opt/deckview/dex/config.yaml"
+a_no "Preparing to unpack" "$SB/opt/deckview/dex/config.yaml"
+H="$(grep '^DEX_PASSWORD_HASH=' "$ENVF" | cut -d= -f2- | tr -d "'")"
+if [[ "$H" =~ ^\$2a\$10\$[./A-Za-z0-9]{53}$ ]]; then ok_a; else fail_a "Hash nicht im bcrypt-Format (53 Zeichen): '${H}'"; fi
 
 # =============================================================================
 # Summary
